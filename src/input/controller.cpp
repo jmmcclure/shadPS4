@@ -9,6 +9,7 @@
 #include <utility>
 
 #include <SDL3/SDL.h>
+#include <fmt/format.h>
 
 #include "common/logging/log.h"
 #include "core/emulator_settings.h"
@@ -301,8 +302,8 @@ void GameControllers::TryOpenSDLControllers() {
         }
     }
 
-    // Players can have a specific controller assigned to them, identified by its path. The other
-    // controllers fill the remaining players in connection order.
+    // Players can have a specific controller assigned to them, identified by its path or USB
+    // "vid:pid". The other controllers fill the remaining players in connection order.
     const auto players = EmulatorSettings.GetPlayers();
     const auto assigned_controller = [&players](int i) {
         return i < static_cast<int>(players.size()) ? players[i].controller : std::string{};
@@ -319,9 +320,13 @@ void GameControllers::TryOpenSDLControllers() {
         }
 
         const char* path = SDL_GetGamepadPath(pad);
+        const auto usb_id =
+            fmt::format("{:04x}:{:04x}", SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad));
         std::optional<int> assigned_slot;
         for (int i = 0; i < 4; i++) {
-            if (path && assigned_controller(i) == path) {
+            const auto& assigned = assigned_controller(i);
+            if (!slot_taken[i] && !assigned_slot &&
+                ((path && assigned == path) || assigned == usb_id)) {
                 assigned_slot = i;
             }
         }

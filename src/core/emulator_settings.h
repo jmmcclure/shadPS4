@@ -180,7 +180,8 @@ struct GameInstallDir {
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GameInstallDir, path, enabled)
 
 struct PlayerInput {
-    // SDL gamepad path of the controller assigned to this player, empty for automatic.
+    // SDL gamepad path or "vid:pid" (lowercase hex) of the controller assigned to this player,
+    // empty for automatic.
     std::string controller;
     // OrbisPadDeviceClass reported to the game.
     int instrument{0};
