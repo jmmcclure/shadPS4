@@ -22,6 +22,7 @@
 namespace Input::Instruments {
 
 using namespace InstrumentReport;
+using Libraries::Pad::OrbisPadButtonDataOffset;
 using Libraries::Pad::OrbisPadData;
 using Libraries::Pad::OrbisPadDeviceClass;
 
@@ -129,6 +130,21 @@ static void ApplyControllerRockBandDrums(s32 player, const ControllerState& cont
     state.kick2 = controller.Button(SDL_GAMEPAD_BUTTON_LEFT_STICK);
     ClearInstrumentButtons(data);
     EncodeDrums(state, data);
+    // Kits with separate face buttons press them without the pad or cymbal flags.
+    const bool flagged = controller.Button(SDL_GAMEPAD_BUTTON_RIGHT_STICK) ||
+                         controller.Button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    if (has_flags[player - 1] && !flagged) {
+        static constexpr std::array<std::pair<SDL_GamepadButton, OrbisPadButtonDataOffset>, 4>
+            face_buttons = {{{SDL_GAMEPAD_BUTTON_SOUTH, OrbisPadButtonDataOffset::Cross},
+                             {SDL_GAMEPAD_BUTTON_EAST, OrbisPadButtonDataOffset::Circle},
+                             {SDL_GAMEPAD_BUTTON_WEST, OrbisPadButtonDataOffset::Square},
+                             {SDL_GAMEPAD_BUTTON_NORTH, OrbisPadButtonDataOffset::Triangle}}};
+        for (const auto& [button, orbis_button] : face_buttons) {
+            if (controller.Button(button)) {
+                data.buttons |= orbis_button;
+            }
+        }
+    }
     // Cymbal hits also press the d-pad, which only navigates when nothing is hit.
     if (hits == 0) {
         EncodeNavigation(controller.GetNavigation(), data);
