@@ -3,9 +3,11 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
 #include <unordered_map>
 
@@ -111,13 +113,63 @@ static std::optional<Format> FindFormat(const SDL_hid_device_info& info) {
     return std::nullopt;
 }
 
-static void ReadReports(std::stop_token stop, Device* device) {
+static SDL_hid_device* OpenInstrument(const std::string& path, Format& format, bool log_failure) {
+    SDL_hid_device* handle = SDL_hid_open_path(path.c_str());
+    if (!handle) {
+        if (log_failure) {
+            LOG_ERROR(Input, "Failed to open HID instrument {}: {}", path, SDL_GetError());
+        }
+        return nullptr;
+    }
+    const SDL_hid_device_info* info = SDL_hid_get_device_info(handle);
+    const auto found = info ? FindFormat(*info) : std::nullopt;
+    if (!found) {
+        if (log_failure) {
+            LOG_ERROR(Input, "HID device {} is not a supported instrument", path);
+        }
+        SDL_hid_close(handle);
+        return nullptr;
+    }
+    LOG_INFO(Input, "Using HID instrument {:04x}:{:04x} at {}", info->vendor_id, info->product_id,
+             path);
+    format = *found;
+    return handle;
+}
+
+// Wireless instrument receivers disconnect while their instrument sleeps and can come back with a
+// different product id, so the device is reopened by path until the reader is stopped.
+static void ReadReports(std::stop_token stop, Device* device, std::string path) {
+    constexpr auto RetryInterval = std::chrono::seconds{1};
     Report buffer;
+    bool log_failure = true;
+    auto next_attempt = std::chrono::steady_clock::now();
     while (!stop.stop_requested()) {
+        if (!device->handle) {
+            if (std::chrono::steady_clock::now() < next_attempt) {
+                std::this_thread::sleep_for(std::chrono::milliseconds{100});
+                continue;
+            }
+            next_attempt = std::chrono::steady_clock::now() + RetryInterval;
+            Format format;
+            device->handle = OpenInstrument(path, format, log_failure);
+            log_failure = false;
+            if (!device->handle) {
+                continue;
+            }
+            std::scoped_lock lock{device->report_mutex};
+            device->format = format;
+            device->last_pickup_notch = 0;
+            device->has_drum_flags = false;
+        }
         const int size = SDL_hid_read_timeout(device->handle, buffer.data(), buffer.size(), 100);
         if (size < 0) {
-            LOG_ERROR(Input, "Lost connection to HID instrument: {}", SDL_GetError());
-            return;
+            LOG_ERROR(Input, "Lost connection to HID instrument {}: {}", path, SDL_GetError());
+            SDL_hid_close(device->handle);
+            device->handle = nullptr;
+            log_failure = true;
+            std::scoped_lock lock{device->report_mutex};
+            device->report_size = 0;
+            continue;
         }
         if (size == 0) {
             continue;
@@ -128,31 +180,13 @@ static void ReadReports(std::stop_token stop, Device* device) {
     }
 }
 
-// A device that fails to open is still returned, without a handle, so that it isn't retried on
-// every read.
 static std::unique_ptr<Device> OpenDevice(const std::string& path) {
     auto device = std::make_unique<Device>();
     if (SDL_hid_init() != 0) {
         LOG_ERROR(Input, "Failed to initialize HID: {}", SDL_GetError());
         return device;
     }
-    SDL_hid_device* handle = SDL_hid_open_path(path.c_str());
-    if (!handle) {
-        LOG_ERROR(Input, "Failed to open HID instrument {}: {}", path, SDL_GetError());
-        return device;
-    }
-    const SDL_hid_device_info* info = SDL_hid_get_device_info(handle);
-    const auto format = info ? FindFormat(*info) : std::nullopt;
-    if (!format) {
-        LOG_ERROR(Input, "HID device {} is not a supported instrument", path);
-        SDL_hid_close(handle);
-        return device;
-    }
-    LOG_INFO(Input, "Using HID instrument {:04x}:{:04x} at {}", info->vendor_id, info->product_id,
-             path);
-    device->handle = handle;
-    device->format = *format;
-    device->reader = std::jthread(ReadReports, device.get());
+    device->reader = std::jthread(ReadReports, device.get(), path);
     return device;
 }
 
