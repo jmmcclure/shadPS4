@@ -362,6 +362,9 @@ struct InputSettings {
     Setting<bool> use_mice_as_mice{false};
     Setting<bool> use_keyboard_as_keyboard{false};
     Setting<std::vector<PlayerInput>> players{std::vector<PlayerInput>(4)};
+    // As on the console, devices join as the first free player when one of their buttons is first
+    // pressed, with the settings of the players entry that names them, rather than as a fixed one.
+    Setting<bool> join_by_button{false};
     // Microphone devices, given in player order to the logged in players, those without an
     // instrument first. Empty for none.
     Setting<std::vector<std::string>> mics{std::vector<std::string>{"Default Device", "", ""}};
@@ -391,6 +394,7 @@ struct InputSettings {
             make_override<InputSettings>("use_keyboard_as_keyboard",
                                          &InputSettings::use_keyboard_as_keyboard),
             make_override<InputSettings>("players", &InputSettings::players),
+            make_override<InputSettings>("join_by_button", &InputSettings::join_by_button),
             make_override<InputSettings>("mics", &InputSettings::mics),
             make_override<InputSettings>("midi_drums_pulse_ms",
                                          &InputSettings::midi_drums_pulse_ms),
@@ -406,9 +410,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(InputSettings, cursor_state, cursor_hide_time
                                    use_unified_input_config, default_controller_id,
                                    background_controller_input, ime_accessibility_enabled,
                                    ime_url_mail_short_panel, camera_id, is_circle_enter,
-                                   use_mice_as_mice, use_keyboard_as_keyboard, players, mics,
-                                   midi_drums_pulse_ms, midi_drums_min_velocity,
-                                   midi_drums_note_overrides)
+                                   use_mice_as_mice, use_keyboard_as_keyboard, players,
+                                   join_by_button, mics, midi_drums_pulse_ms,
+                                   midi_drums_min_velocity, midi_drums_note_overrides)
 // -------------------------------
 // Audio settings
 // -------------------------------
@@ -840,6 +844,7 @@ public:
     SETTING_FORWARD_BOOL(m_input, MiceUsedAsMice, use_mice_as_mice)
     SETTING_FORWARD_BOOL(m_input, KeyboardUsedAsKeyboard, use_keyboard_as_keyboard)
     SETTING_FORWARD(m_input, Players, players)
+    SETTING_FORWARD_BOOL(m_input, JoinByButton, join_by_button)
     SETTING_FORWARD(m_input, Mics, mics)
     SETTING_FORWARD(m_input, MidiDrumsPulseMs, midi_drums_pulse_ms)
     SETTING_FORWARD(m_input, MidiDrumsMinVelocity, midi_drums_min_velocity)

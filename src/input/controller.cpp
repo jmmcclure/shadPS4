@@ -271,11 +271,136 @@ bool GameController::SetVibration(u8 smallMotor, u8 largeMotor) {
 
 static bool is_first_check = true;
 
+static std::string UsbId(SDL_Gamepad* pad) {
+    return fmt::format("{:04x}:{:04x}", SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad));
+}
+
+bool GameControllers::ConnectPlayer(int i, SDL_Gamepad* pad) {
+    using namespace Libraries::UserService;
+    auto u = UserManagement.GetUserByPlayerIndex(i + 1);
+    if (!u) {
+        LOG_INFO(Input, "User {} not found", i + 1);
+        return false; // for now, if you don't specify who Player N is in the config,
+                      // Player N won't be registered at all
+    }
+    auto* c = controllers[i];
+    const char* path = SDL_GetGamepadPath(pad);
+    LOG_INFO(Input, "Gamepad registered for slot {}! Handle: {}, path: {}", i,
+             SDL_GetGamepadID(pad), path ? path : "");
+    c->user_id = u->user_id;
+    UserManagement.LoginUser(u, i + 1);
+    c->ConnectController(pad);
+    if (EmulatorSettings.IsMotionControlsEnabled()) {
+        if (SDL_SetGamepadSensorEnabled(c->m_sdl_gamepad, SDL_SENSOR_GYRO, true)) {
+            const float poll_rate = SDL_GetGamepadSensorDataRate(c->m_sdl_gamepad, SDL_SENSOR_GYRO);
+            LOG_INFO(Input, "Gyro initialized, poll rate: {}", poll_rate);
+        } else {
+            LOG_ERROR(Input, "Failed to initialize gyro controls for gamepad {}", c->user_id);
+        }
+        if (SDL_SetGamepadSensorEnabled(c->m_sdl_gamepad, SDL_SENSOR_ACCEL, true)) {
+            const float poll_rate =
+                SDL_GetGamepadSensorDataRate(c->m_sdl_gamepad, SDL_SENSOR_ACCEL);
+            LOG_INFO(Input, "Accel initialized, poll rate: {}", poll_rate);
+        } else {
+            LOG_ERROR(Input, "Failed to initialize accel controls for gamepad {}", c->user_id);
+        }
+    }
+    return true;
+}
+
+void GameControllers::OpenJoiningControllers(const SDL_JoystickID* joysticks, int count) {
+    using namespace Libraries::UserService;
+    const auto connected = [&](SDL_JoystickID id) {
+        return std::find(joysticks, joysticks + count, id) != joysticks + count;
+    };
+    std::unordered_set<SDL_JoystickID> open_ids;
+    for (int i = 0; i < 4; i++) {
+        SDL_Gamepad* pad = controllers[i]->m_sdl_gamepad;
+        if (!pad) {
+            continue;
+        }
+        if (connected(SDL_GetGamepadID(pad))) {
+            open_ids.insert(SDL_GetGamepadID(pad));
+            continue;
+        }
+        SDL_CloseGamepad(pad);
+        controllers[i]->DisconnectController();
+        Instruments::Leave(i + 1);
+    }
+    std::erase_if(waiting_pads, [&](const auto& waiting) {
+        if (connected(waiting.first)) {
+            return false;
+        }
+        SDL_CloseGamepad(waiting.second);
+        return true;
+    });
+
+    for (int j = 0; j < count; j++) {
+        const SDL_JoystickID id = joysticks[j];
+        if (open_ids.contains(id) || waiting_pads.contains(id)) {
+            continue;
+        }
+        SDL_Gamepad* pad = SDL_OpenGamepad(id);
+        if (!pad) {
+            continue;
+        }
+        if (const auto player = Instruments::Rejoin(UsbId(pad))) {
+            ConnectPlayer(*player - 1, pad);
+        } else {
+            waiting_pads.emplace(id, pad);
+        }
+    }
+
+    if (is_first_check) [[unlikely]] {
+        is_first_check = false;
+        if (auto u = UserManagement.GetUserByPlayerIndex(1)) {
+            controllers[0]->user_id = u->user_id;
+            if (!controllers[0]->m_sdl_gamepad) {
+                controllers[0]->ConnectController(nullptr);
+            }
+            UserManagement.LoginUser(u, 1);
+        }
+    }
+}
+
+bool GameControllers::JoinWaitingController(SDL_JoystickID id, bool button_down) {
+    const auto it = waiting_pads.find(id);
+    if (it == waiting_pads.end()) {
+        return false;
+    }
+    if (!button_down) {
+        return true;
+    }
+    SDL_Gamepad* pad = it->second;
+    const auto usb_id = UsbId(pad);
+    const auto entry = Instruments::FindEntry(SDL_GetGamepadPath(pad), usb_id);
+    if (const auto player = Instruments::Join(usb_id, entry)) {
+        waiting_pads.erase(it);
+        ConnectPlayer(*player - 1, pad);
+    }
+    return true;
+}
+
+void GameControllers::JoinInstrumentDevices() {
+    using namespace Libraries::UserService;
+    for (const s32 player : Instruments::JoinInstrumentDevices()) {
+        if (auto u = UserManagement.GetUserByPlayerIndex(player)) {
+            controllers[player - 1]->user_id = u->user_id;
+            UserManagement.LoginUser(u, player);
+        }
+    }
+}
+
 void GameControllers::TryOpenSDLControllers() {
     using namespace Libraries::UserService;
     int controller_count;
     SDL_JoystickID* new_joysticks = SDL_GetGamepads(&controller_count);
     LOG_INFO(Input, "{} controllers are currently connected", controller_count);
+    if (EmulatorSettings.IsJoinByButton()) {
+        OpenJoiningControllers(new_joysticks, controller_count);
+        SDL_free(new_joysticks);
+        return;
+    }
 
     std::unordered_set<SDL_JoystickID> assigned_ids;
     std::array<bool, 4> slot_taken{false, false, false, false};
@@ -320,8 +445,7 @@ void GameControllers::TryOpenSDLControllers() {
         }
 
         const char* path = SDL_GetGamepadPath(pad);
-        const auto usb_id =
-            fmt::format("{:04x}:{:04x}", SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad));
+        const auto usb_id = UsbId(pad);
         std::optional<int> assigned_slot;
         for (int i = 0; i < 4; i++) {
             const auto& assigned = assigned_controller(i);
@@ -335,38 +459,8 @@ void GameControllers::TryOpenSDLControllers() {
             if (assigned_slot ? i != *assigned_slot : !assigned_controller(i).empty()) {
                 continue;
             }
-            if (!slot_taken[i]) {
-                auto u = UserManagement.GetUserByPlayerIndex(i + 1);
-                if (!u) {
-                    LOG_INFO(Input, "User {} not found", i + 1);
-                    continue; // for now, if you don't specify who Player N is in the config,
-                              // Player N won't be registered at all
-                }
-                auto* c = controllers[i];
-                LOG_INFO(Input, "Gamepad registered for slot {}! Handle: {}, path: {}", i,
-                         SDL_GetGamepadID(pad), path ? path : "");
+            if (!slot_taken[i] && ConnectPlayer(i, pad)) {
                 slot_taken[i] = true;
-                c->user_id = u->user_id;
-                UserManagement.LoginUser(u, i + 1);
-                c->ConnectController(pad);
-                if (EmulatorSettings.IsMotionControlsEnabled()) {
-                    if (SDL_SetGamepadSensorEnabled(c->m_sdl_gamepad, SDL_SENSOR_GYRO, true)) {
-                        const float poll_rate =
-                            SDL_GetGamepadSensorDataRate(c->m_sdl_gamepad, SDL_SENSOR_GYRO);
-                        LOG_INFO(Input, "Gyro initialized, poll rate: {}", poll_rate);
-                    } else {
-                        LOG_ERROR(Input, "Failed to initialize gyro controls for gamepad {}",
-                                  c->user_id);
-                    }
-                    if (SDL_SetGamepadSensorEnabled(c->m_sdl_gamepad, SDL_SENSOR_ACCEL, true)) {
-                        const float poll_rate =
-                            SDL_GetGamepadSensorDataRate(c->m_sdl_gamepad, SDL_SENSOR_ACCEL);
-                        LOG_INFO(Input, "Accel initialized, poll rate: {}", poll_rate);
-                    } else {
-                        LOG_ERROR(Input, "Failed to initialize accel controls for gamepad {}",
-                                  c->user_id);
-                    }
-                }
                 break;
             }
         }

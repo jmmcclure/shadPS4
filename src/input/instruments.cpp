@@ -3,12 +3,15 @@
 
 #include <algorithm>
 #include <array>
+#include <mutex>
 #include <optional>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <SDL3/SDL_gamepad.h>
 
+#include "common/logging/log.h"
 #include "common/singleton.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/pad/pad.h"
@@ -31,8 +34,26 @@ constexpr std::string_view HidPrefix = "hid:";
 // Reads a drum kit controller with the Guitar Hero layout instead of the Rock Band one.
 constexpr std::string_view GuitarHeroDrums = "gh";
 
+// The device of a player that joined by pressing a button, with the players entry it uses.
+struct Seat {
+    std::string key;
+    std::optional<size_t> entry;
+    bool present = false;
+};
+
+static std::mutex seats_mutex;
+static std::array<Seat, 4> seats;
+
 static std::optional<PlayerInput> GetPlayer(s32 player) {
     const auto players = EmulatorSettings.GetPlayers();
+    if (EmulatorSettings.IsJoinByButton()) {
+        if (player < 1 || player > static_cast<s32>(seats.size())) {
+            return std::nullopt;
+        }
+        std::scoped_lock lock{seats_mutex};
+        const auto entry = seats[player - 1].entry;
+        return entry && *entry < players.size() ? players[*entry] : PlayerInput{};
+    }
     if (player < 1 || player > static_cast<s32>(players.size())) {
         return std::nullopt;
     }
@@ -41,6 +62,85 @@ static std::optional<PlayerInput> GetPlayer(s32 player) {
 
 static bool IsSeparateDevice(std::string_view device) {
     return device.starts_with(MidiPrefix) || device.starts_with(HidPrefix);
+}
+
+static bool IsSeated(size_t entry) {
+    return std::ranges::any_of(seats, [entry](const Seat& seat) { return seat.entry == entry; });
+}
+
+std::optional<size_t> FindEntry(const char* path, const std::string& usb_id) {
+    const auto players = EmulatorSettings.GetPlayers();
+    std::scoped_lock lock{seats_mutex};
+    for (size_t entry = 0; entry < players.size(); entry++) {
+        const auto& controller = players[entry].controller;
+        if (!IsSeated(entry) && ((path && controller == path) || controller == usb_id)) {
+            return entry;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<s32> Rejoin(const std::string& key) {
+    std::scoped_lock lock{seats_mutex};
+    for (size_t i = 0; i < seats.size(); i++) {
+        if (seats[i].key == key && !seats[i].present) {
+            seats[i].present = true;
+            return static_cast<s32>(i + 1);
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<s32> Join(const std::string& key, std::optional<size_t> entry) {
+    if (const auto player = Rejoin(key)) {
+        return player;
+    }
+    std::scoped_lock lock{seats_mutex};
+    for (size_t i = 0; i < seats.size(); i++) {
+        if (seats[i].key.empty()) {
+            seats[i] = {.key = key, .entry = entry, .present = true};
+            LOG_INFO(Input, "{} joined as player {}", key, i + 1);
+            return static_cast<s32>(i + 1);
+        }
+    }
+    return std::nullopt;
+}
+
+void Leave(s32 player) {
+    std::scoped_lock lock{seats_mutex};
+    if (player >= 1 && player <= static_cast<s32>(seats.size())) {
+        seats[player - 1].present = false;
+    }
+}
+
+std::vector<s32> JoinInstrumentDevices() {
+    const auto players = EmulatorSettings.GetPlayers();
+    std::vector<s32> joined;
+    for (size_t entry = 0; entry < players.size(); entry++) {
+        const std::string_view device = players[entry].instrument_device;
+        if (!IsSeparateDevice(device)) {
+            continue;
+        }
+        {
+            std::scoped_lock lock{seats_mutex};
+            if (IsSeated(entry)) {
+                continue;
+            }
+        }
+        OrbisPadData data{};
+        if (device.starts_with(MidiPrefix)) {
+            MidiDrums::Apply(std::string{device.substr(MidiPrefix.size())}, data);
+        } else {
+            HidInstrument::Apply(std::string{device.substr(HidPrefix.size())}, data);
+        }
+        if (data.buttons == OrbisPadButtonDataOffset::None) {
+            continue;
+        }
+        if (const auto player = Join(std::string{device}, entry)) {
+            joined.push_back(*player);
+        }
+    }
+    return joined;
 }
 
 static SDL_Gamepad* GetGamepad(s32 player) {

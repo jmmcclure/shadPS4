@@ -6,6 +6,7 @@
 #include <array>
 #include <mutex>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 
 #include <SDL3/SDL_gamepad.h>
@@ -129,6 +130,11 @@ private:
 
 class GameControllers {
     std::array<GameController*, 5> controllers;
+    // With join_by_button, the controllers that have not pressed a button yet.
+    std::unordered_map<SDL_JoystickID, SDL_Gamepad*> waiting_pads;
+
+    bool ConnectPlayer(int i, SDL_Gamepad* pad);
+    void OpenJoiningControllers(const SDL_JoystickID* joysticks, int count);
 
 public:
     GameControllers()
@@ -142,6 +148,9 @@ public:
         return controllers[i];
     }
     void TryOpenSDLControllers();
+    // Whether the controller is waiting to join, which it does when `button_down`.
+    bool JoinWaitingController(SDL_JoystickID id, bool button_down);
+    void JoinInstrumentDevices();
     u8 GetGamepadIndexFromJoystickId(SDL_JoystickID id);
     static std::optional<u8> GetControllerIndexFromUserID(s32 user_id);
     static std::optional<u8> GetControllerIndexFromControllerID(s32 controller_id);
