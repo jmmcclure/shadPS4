@@ -40,6 +40,7 @@ struct PortIn {
     u32 sample_size = 0;
     // Microphone device name, empty for the globally configured one.
     std::string device;
+    s32 user_id = -1;
 };
 
 int PS4_SYSV_ABI sceAudioInChangeAppModuleState();

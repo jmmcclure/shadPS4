@@ -6,6 +6,7 @@
 #include "audioin_backend.h"
 #include "audioin_error.h"
 #include "common/logging/log.h"
+#include "core/emulator_settings.h"
 #include "core/libraries/audio/audioin.h"
 #include "core/libraries/error_codes.h"
 #include "core/libraries/libs.h"
@@ -114,6 +115,7 @@ int PS4_SYSV_ABI sceAudioInOpen(Libraries::UserService::OrbisUserServiceUserId u
         port->samples_num = len;
         port->freq = freq;
         port->device = std::move(device);
+        port->user_id = userId;
 
         // Determine channel count and sample size based on format
         switch (format) {
@@ -231,6 +233,20 @@ int PS4_SYSV_ABI sceAudioInInput(s32 handle, void* dest) {
     }
 
     std::scoped_lock lock{port->mutex};
+    // Joining players change who holds the microphones.
+    if (EmulatorSettings.IsJoinByButton()) {
+        if (const auto user = UserManagement.GetUserByID(port->user_id)) {
+            auto device = Input::Instruments::GetMicrophone(user->player_index);
+            if (device != port->device) {
+                LOG_INFO(Lib_AudioIn, "Player {} microphone: {}", user->player_index, device);
+                port->device = std::move(device);
+                port->impl = audio->Open(*port);
+                if (!port->impl) {
+                    return ORBIS_AUDIO_IN_ERROR_NOT_OPENED;
+                }
+            }
+        }
+    }
     return port->impl->Read(dest);
 }
 

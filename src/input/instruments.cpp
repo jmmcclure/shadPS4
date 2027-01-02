@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <string_view>
@@ -39,10 +40,13 @@ struct Seat {
     std::string key;
     std::optional<size_t> entry;
     bool present = false;
+    // Until the device releases the buttons it joined with, which the game should not see.
+    bool joining = false;
 };
 
 static std::mutex seats_mutex;
 static std::array<Seat, 4> seats;
+static std::atomic<u32> seats_generation{0};
 
 static std::optional<PlayerInput> GetPlayer(s32 player) {
     const auto players = EmulatorSettings.GetPlayers();
@@ -71,13 +75,21 @@ static bool IsSeated(size_t entry) {
 std::optional<size_t> FindEntry(const char* path, const std::string& usb_id) {
     const auto players = EmulatorSettings.GetPlayers();
     std::scoped_lock lock{seats_mutex};
-    for (size_t entry = 0; entry < players.size(); entry++) {
-        const auto& controller = players[entry].controller;
-        if (!IsSeated(entry) && ((path && controller == path) || controller == usb_id)) {
+    const auto find = [&](std::string_view id) -> std::optional<size_t> {
+        for (size_t entry = 0; entry < players.size(); entry++) {
+            if (!IsSeated(entry) && !IsSeparateDevice(players[entry].instrument_device) &&
+                players[entry].controller == id) {
+                return entry;
+            }
+        }
+        return std::nullopt;
+    };
+    if (path) {
+        if (const auto entry = find(path)) {
             return entry;
         }
     }
-    return std::nullopt;
+    return find(usb_id);
 }
 
 std::optional<s32> Rejoin(const std::string& key) {
@@ -96,14 +108,22 @@ std::optional<s32> Join(const std::string& key, std::optional<size_t> entry) {
         return player;
     }
     std::scoped_lock lock{seats_mutex};
+    if (entry && IsSeated(*entry)) {
+        return std::nullopt;
+    }
     for (size_t i = 0; i < seats.size(); i++) {
-        if (seats[i].key.empty()) {
-            seats[i] = {.key = key, .entry = entry, .present = true};
+        if (seats[i].key.empty() && UserManagement.GetUserByPlayerIndex(static_cast<s32>(i + 1))) {
+            seats[i] = {.key = key, .entry = entry, .present = true, .joining = true};
+            seats_generation++;
             LOG_INFO(Input, "{} joined as player {}", key, i + 1);
             return static_cast<s32>(i + 1);
         }
     }
     return std::nullopt;
+}
+
+u32 GetSeatsGeneration() {
+    return seats_generation;
 }
 
 void Leave(s32 player) {
@@ -282,7 +302,7 @@ bool HasInstrumentDevice(s32 player) {
     return input && IsSeparateDevice(input->instrument_device);
 }
 
-void Apply(s32 player, OrbisPadData& data) {
+static void ApplyDevice(s32 player, OrbisPadData& data) {
     const auto input = GetPlayer(player);
     if (!input) {
         return;
@@ -324,13 +344,39 @@ void Apply(s32 player, OrbisPadData& data) {
     }
 }
 
+void Apply(s32 player, OrbisPadData& data) {
+    ApplyDevice(player, data);
+    if (!EmulatorSettings.IsJoinByButton() || player < 1 ||
+        player > static_cast<s32>(seats.size())) {
+        return;
+    }
+    const auto device_class = GetDeviceClass(player);
+    {
+        std::scoped_lock lock{seats_mutex};
+        auto& seat = seats[player - 1];
+        if (!seat.joining) {
+            return;
+        }
+        if (data.buttons == OrbisPadButtonDataOffset::None) {
+            seat.joining = false;
+            return;
+        }
+    }
+    data.buttons = OrbisPadButtonDataOffset::None;
+    if (device_class == OrbisPadDeviceClass::Guitar) {
+        EncodeGuitar({}, data);
+    } else if (device_class == OrbisPadDeviceClass::Drum) {
+        EncodeDrums({}, data);
+    }
+}
+
 std::string GetMicrophone(s32 player) {
     // Players without an instrument come first, as they are the ones who can sing.
     const auto order = [](s32 index) {
         return std::pair{GetDeviceClass(index) != OrbisPadDeviceClass::Standard, index};
     };
     size_t slot = 0;
-    for (s32 other = 1; other <= static_cast<s32>(EmulatorSettings.GetPlayers().size()); other++) {
+    for (s32 other = 1; other <= 4; other++) {
         const auto user = UserManagement.GetUserByPlayerIndex(other);
         if (user && user->logged_in && order(other) < order(player)) {
             slot++;

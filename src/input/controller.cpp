@@ -270,6 +270,8 @@ bool GameController::SetVibration(u8 smallMotor, u8 largeMotor) {
 }
 
 static bool is_first_check = true;
+// Devices join from the SDL thread and instruments from the game's pad reads.
+static std::mutex join_mutex;
 
 static std::string UsbId(SDL_Gamepad* pad) {
     return fmt::format("{:04x}:{:04x}", SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad));
@@ -287,9 +289,10 @@ bool GameControllers::ConnectPlayer(int i, SDL_Gamepad* pad) {
     const char* path = SDL_GetGamepadPath(pad);
     LOG_INFO(Input, "Gamepad registered for slot {}! Handle: {}, path: {}", i,
              SDL_GetGamepadID(pad), path ? path : "");
+    std::scoped_lock lock{join_mutex};
     c->user_id = u->user_id;
-    UserManagement.LoginUser(u, i + 1);
     c->ConnectController(pad);
+    UserManagement.LoginUser(u, i + 1);
     if (EmulatorSettings.IsMotionControlsEnabled()) {
         if (SDL_SetGamepadSensorEnabled(c->m_sdl_gamepad, SDL_SENSOR_GYRO, true)) {
             const float poll_rate = SDL_GetGamepadSensorDataRate(c->m_sdl_gamepad, SDL_SENSOR_GYRO);
@@ -353,6 +356,7 @@ void GameControllers::OpenJoiningControllers(const SDL_JoystickID* joysticks, in
 
     if (is_first_check) [[unlikely]] {
         is_first_check = false;
+        std::scoped_lock lock{join_mutex};
         if (auto u = UserManagement.GetUserByPlayerIndex(1)) {
             controllers[0]->user_id = u->user_id;
             if (!controllers[0]->m_sdl_gamepad) {
@@ -384,6 +388,7 @@ bool GameControllers::JoinWaitingController(SDL_JoystickID id, bool button_down)
 void GameControllers::JoinInstrumentDevices() {
     using namespace Libraries::UserService;
     for (const s32 player : Instruments::JoinInstrumentDevices()) {
+        std::scoped_lock lock{join_mutex};
         if (auto u = UserManagement.GetUserByPlayerIndex(player)) {
             controllers[player - 1]->user_id = u->user_id;
             UserManagement.LoginUser(u, player);

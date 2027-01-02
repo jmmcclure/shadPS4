@@ -297,6 +297,9 @@ void WindowSDL::WaitEvent() {
         SDL_SetWindowRelativeMouseMode(this->GetSDLWindow(), false);
         break;
     case SDL_EVENT_ADD_VIRTUAL_USER:
+        if (EmulatorSettings.IsJoinByButton()) {
+            break;
+        }
         for (int i = 0; i < 4; i++) {
             if (controllers[i]->user_id == -1) {
                 auto u = UserManagement.GetUserByPlayerIndex(i + 1);
@@ -312,6 +315,9 @@ void WindowSDL::WaitEvent() {
         break;
     case SDL_EVENT_REMOVE_VIRTUAL_USER:
         LOG_INFO(Input, "Remove user");
+        if (EmulatorSettings.IsJoinByButton()) {
+            break;
+        }
         for (int i = 3; i >= 0; i--) {
             if (controllers[i]->user_id != -1) {
                 UserManagement.LogoutUser(UserManagement.GetUserByID(controllers[i]->user_id));

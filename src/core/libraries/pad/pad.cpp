@@ -60,6 +60,34 @@ static std::optional<s32> GetPlayer(const GameController* controller) {
     return std::nullopt;
 }
 
+// The controller backing a player's pad of a port type: theirs for the port of their device class,
+// and an unused one for the other.
+static GameController* GetPortController(s32 player, s32 type) {
+    const bool special =
+        Input::Instruments::GetDeviceClass(player) != OrbisPadDeviceClass::Standard;
+    auto& controllers = *Common::Singleton<GameControllers>::Instance();
+    return controllers[type == (special ? ORBIS_PAD_PORT_TYPE_SPECIAL
+                                        : ORBIS_PAD_PORT_TYPE_STANDARD)
+                           ? player - 1
+                           : 4];
+}
+
+// With join_by_button a player's device class changes when a device joins as them, so their pads
+// move to the controllers of their new class.
+static void RebindJoinedPads() {
+    static u32 generation = 0;
+    const u32 current = Input::Instruments::GetSeatsGeneration();
+    if (!EmulatorSettings.IsJoinByButton() || current == generation) {
+        return;
+    }
+    generation = current;
+    for (const auto& [key, handle] : pad_handle_map) {
+        if (const auto u = UserManagement.GetUserByID(key.id)) {
+            handle_to_controller_map[handle] = GetPortController(u->player_index, key.device_class);
+        }
+    }
+}
+
 static OrbisPadDeviceClass GetDeviceClass(const GameController* controller) {
     const auto player = GetPlayer(controller);
     return player ? Input::Instruments::GetDeviceClass(*player) : OrbisPadDeviceClass::Standard;
@@ -161,6 +189,7 @@ int PS4_SYSV_ABI scePadGetCapability() {
 int PS4_SYSV_ABI scePadGetControllerInformation(s32 handle, OrbisPadControllerInformation* pInfo) {
     std::scoped_lock lock{pad_mutex};
     LOG_DEBUG(Lib_Pad, "called handle = {}", handle);
+    RebindJoinedPads();
     auto it = handle_to_controller_map.find(handle);
     if (it == handle_to_controller_map.end()) {
         return ORBIS_PAD_ERROR_INVALID_HANDLE;
@@ -366,13 +395,7 @@ int PS4_SYSV_ABI scePadOpen(Libraries::UserService::OrbisUserServiceUserId userI
     }
     s32 new_handle = pad_handle_counter++;
     pad_handle_map[{userId, type, index}] = new_handle;
-
-    const bool special =
-        Input::Instruments::GetDeviceClass(u->player_index) != OrbisPadDeviceClass::Standard;
-    handle_to_controller_map[new_handle] =
-        controllers[type == (special ? ORBIS_PAD_PORT_TYPE_SPECIAL : ORBIS_PAD_PORT_TYPE_STANDARD)
-                        ? u->player_index - 1
-                        : 4];
+    handle_to_controller_map[new_handle] = GetPortController(u->player_index, type);
     LOG_DEBUG(Lib_Pad,
               "called user_id = {}, type = {}, index = {}, player index = {}, out handle = {}",
               userId, type, index, u->player_index, new_handle);
@@ -469,6 +492,7 @@ int PS4_SYSV_ABI scePadRead(s32 handle, OrbisPadData* pData, s32 num) {
     }
     if (EmulatorSettings.IsJoinByButton()) {
         Common::Singleton<GameControllers>::Instance()->JoinInstrumentDevices();
+        RebindJoinedPads();
     }
     auto it = handle_to_controller_map.find(handle);
     if (it == handle_to_controller_map.end()) {

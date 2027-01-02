@@ -34,11 +34,15 @@ std::string GetMicrophone(s32 player);
 // that has not joined yet.
 std::optional<size_t> FindEntry(const char* path, const std::string& usb_id);
 
-// The player a device identified by `key` joins as: the one it left, or the first free one.
+// The player a device identified by `key` joins as: the one it left, or the first free one with a
+// user, holding back its buttons until released. Fails when `entry` has joined already.
 std::optional<s32> Join(const std::string& key, std::optional<size_t> entry);
 
 // The player a device identified by `key` left, taken back when it reconnects.
 std::optional<s32> Rejoin(const std::string& key);
+
+// Changes whenever a device joins as a new player, changing that player's device class.
+u32 GetSeatsGeneration();
 
 // Keeps the player of a disconnected device for when it reconnects.
 void Leave(s32 player);
