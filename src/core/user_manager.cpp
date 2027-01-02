@@ -371,8 +371,8 @@ void UserManager::LoginUser(User* u, s32 player_index) {
 
     u->logged_in = true;
     u->player_index = player_index;
-    AddUserServiceEvent({OrbisUserServiceEventType::Login, u->user_id});
     logged_in_users[player_index - 1] = u;
+    AddUserServiceEvent({OrbisUserServiceEventType::Login, u->user_id});
 }
 
 void UserManager::LogoutUser(User* u) {

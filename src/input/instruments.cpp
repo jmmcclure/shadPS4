@@ -351,18 +351,20 @@ void Apply(s32 player, OrbisPadData& data) {
         return;
     }
     const auto device_class = GetDeviceClass(player);
+    const bool attached = HasInstrumentDevice(player) || GetGamepad(player);
     {
         std::scoped_lock lock{seats_mutex};
         auto& seat = seats[player - 1];
         if (!seat.joining) {
             return;
         }
-        if (data.buttons == OrbisPadButtonDataOffset::None) {
+        if (attached && data.buttons == OrbisPadButtonDataOffset::None) {
             seat.joining = false;
             return;
         }
     }
     data.buttons = OrbisPadButtonDataOffset::None;
+    std::ranges::fill(data.deviceUniqueData, u8{0});
     if (device_class == OrbisPadDeviceClass::Guitar) {
         EncodeGuitar({}, data);
     } else if (device_class == OrbisPadDeviceClass::Drum) {

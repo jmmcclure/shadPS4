@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <shared_mutex>
+#include <utility>
 #include <fmt/format.h>
 #include "audioin_backend.h"
 #include "audioin_error.h"
@@ -202,6 +203,30 @@ int PS4_SYSV_ABI sceAudioInClose(s32 handle) {
     return ORBIS_OK;
 }
 
+// Players joining change who holds the microphones, so a port follows its user's. Keeps the current
+// microphone when the new one fails to open.
+static void RouteMicrophone(PortIn& port) {
+    const auto user = UserManagement.GetUserByID(port.user_id);
+    if (!user) {
+        return;
+    }
+    auto device = Input::Instruments::GetMicrophone(user->player_index);
+    if (device == port.device) {
+        return;
+    }
+    auto previous = std::exchange(port.device, std::move(device));
+    try {
+        if (auto impl = audio->Open(port)) {
+            port.impl = std::move(impl);
+            LOG_INFO(Lib_AudioIn, "Player {} microphone: {}", user->player_index, port.device);
+            return;
+        }
+    } catch (const std::exception& e) {
+        LOG_ERROR(Lib_AudioIn, "Failed to open microphone {}: {}", port.device, e.what());
+    }
+    port.device = std::move(previous);
+}
+
 int PS4_SYSV_ABI sceAudioInInput(s32 handle, void* dest) {
     LOG_TRACE(Lib_AudioIn, "called, handle={:#x}, dest={}", handle, fmt::ptr(dest));
 
@@ -227,25 +252,18 @@ int PS4_SYSV_ABI sceAudioInInput(s32 handle, void* dest) {
         port = port_table[port_id];
     }
 
-    if (!port || !port->impl) {
+    if (!port) {
         LOG_ERROR(Lib_AudioIn, "Audio input port {} is not open", handle);
         return ORBIS_AUDIO_IN_ERROR_NOT_OPENED;
     }
 
     std::scoped_lock lock{port->mutex};
-    // Joining players change who holds the microphones.
     if (EmulatorSettings.IsJoinByButton()) {
-        if (const auto user = UserManagement.GetUserByID(port->user_id)) {
-            auto device = Input::Instruments::GetMicrophone(user->player_index);
-            if (device != port->device) {
-                LOG_INFO(Lib_AudioIn, "Player {} microphone: {}", user->player_index, device);
-                port->device = std::move(device);
-                port->impl = audio->Open(*port);
-                if (!port->impl) {
-                    return ORBIS_AUDIO_IN_ERROR_NOT_OPENED;
-                }
-            }
-        }
+        RouteMicrophone(*port);
+    }
+    if (!port->impl) {
+        LOG_ERROR(Lib_AudioIn, "Audio input port {} is not open", handle);
+        return ORBIS_AUDIO_IN_ERROR_NOT_OPENED;
     }
     return port->impl->Read(dest);
 }
@@ -268,13 +286,16 @@ int PS4_SYSV_ABI sceAudioInGetSilentState(s32 handle) {
         port = port_table[port_id];
     }
 
-    if (!port || !port->impl) {
+    if (!port) {
         LOG_ERROR(Lib_AudioIn, "Audio input port {} is not open", handle);
         return ORBIS_AUDIO_IN_ERROR_NOT_OPENED;
     }
 
     u32 silent_state = 0;
     std::scoped_lock lock{port->mutex};
+    if (!port->impl) {
+        return ORBIS_AUDIO_IN_ERROR_NOT_OPENED;
+    }
     if (!port->impl->IsAvailable()) { // if no mic exist or is not available
         silent_state |= ORBIS_AUDIO_IN_SILENT_STATE_DEVICE_NONE;
     }

@@ -31,7 +31,7 @@ void Apply(s32 player, Libraries::Pad::OrbisPadData& data);
 std::string GetMicrophone(s32 player);
 
 // With join_by_button, the players entry of the controller at `path` with USB "vid:pid" `usb_id`
-// that has not joined yet.
+// that has not joined yet. Entries with a hid: or midi: instrument device join on their own.
 std::optional<size_t> FindEntry(const char* path, const std::string& usb_id);
 
 // The player a device identified by `key` joins as: the one it left, or the first free one with a

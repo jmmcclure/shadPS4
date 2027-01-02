@@ -88,6 +88,11 @@ static void RebindJoinedPads() {
     }
 }
 
+static auto FindHandle(s32 handle) {
+    RebindJoinedPads();
+    return handle_to_controller_map.find(handle);
+}
+
 static OrbisPadDeviceClass GetDeviceClass(const GameController* controller) {
     const auto player = GetPlayer(controller);
     return player ? Input::Instruments::GetDeviceClass(*player) : OrbisPadDeviceClass::Standard;
@@ -116,7 +121,7 @@ int PS4_SYSV_ABI scePadConnectPort() {
 int PS4_SYSV_ABI scePadDeviceClassGetExtendedInformation(
     s32 handle, OrbisPadDeviceClassExtendedInformation* pExtInfo) {
     std::scoped_lock lock{pad_mutex};
-    auto it = handle_to_controller_map.find(handle);
+    auto it = FindHandle(handle);
     if (it == handle_to_controller_map.end()) {
         return ORBIS_PAD_ERROR_INVALID_HANDLE;
     }
@@ -189,8 +194,7 @@ int PS4_SYSV_ABI scePadGetCapability() {
 int PS4_SYSV_ABI scePadGetControllerInformation(s32 handle, OrbisPadControllerInformation* pInfo) {
     std::scoped_lock lock{pad_mutex};
     LOG_DEBUG(Lib_Pad, "called handle = {}", handle);
-    RebindJoinedPads();
-    auto it = handle_to_controller_map.find(handle);
+    auto it = FindHandle(handle);
     if (it == handle_to_controller_map.end()) {
         return ORBIS_PAD_ERROR_INVALID_HANDLE;
     }
@@ -492,9 +496,8 @@ int PS4_SYSV_ABI scePadRead(s32 handle, OrbisPadData* pData, s32 num) {
     }
     if (EmulatorSettings.IsJoinByButton()) {
         Common::Singleton<GameControllers>::Instance()->JoinInstrumentDevices();
-        RebindJoinedPads();
     }
-    auto it = handle_to_controller_map.find(handle);
+    auto it = FindHandle(handle);
     if (it == handle_to_controller_map.end()) {
         return ORBIS_PAD_ERROR_INVALID_HANDLE;
     }
@@ -546,7 +549,7 @@ int PS4_SYSV_ABI scePadReadStateExt(s32 handle, OrbisPadData* pData) {
 int PS4_SYSV_ABI scePadResetLightBar(s32 handle) {
     std::scoped_lock lock{pad_mutex};
     LOG_DEBUG(Lib_Pad, "called, handle: {}", handle);
-    auto it = handle_to_controller_map.find(handle);
+    auto it = FindHandle(handle);
     if (it == handle_to_controller_map.end()) {
         return ORBIS_PAD_ERROR_INVALID_HANDLE;
     }
@@ -578,7 +581,7 @@ int PS4_SYSV_ABI scePadResetOrientation(s32 handle) {
     std::scoped_lock lock{pad_mutex};
     LOG_DEBUG(Lib_Pad, "scePadResetOrientation called handle = {}", handle);
 
-    auto it = handle_to_controller_map.find(handle);
+    auto it = FindHandle(handle);
     if (it == handle_to_controller_map.end()) {
         return ORBIS_PAD_ERROR_INVALID_HANDLE;
     }
@@ -635,7 +638,7 @@ int PS4_SYSV_ABI scePadSetForceIntercepted() {
 
 int PS4_SYSV_ABI scePadSetLightBar(s32 handle, const OrbisPadLightBarParam* pParam) {
     std::scoped_lock lock{pad_mutex};
-    auto it = handle_to_controller_map.find(handle);
+    auto it = FindHandle(handle);
     if (it == handle_to_controller_map.end()) {
         return ORBIS_PAD_ERROR_INVALID_HANDLE;
     }
@@ -669,7 +672,7 @@ int PS4_SYSV_ABI scePadSetLightBarBlinking() {
 int PS4_SYSV_ABI scePadSetLightBarForTracker(s32 handle, const OrbisPadLightBarParam* pParam) {
     std::scoped_lock lock{pad_mutex};
     LOG_INFO(Lib_Pad, "called, r: {} g: {} b: {}", pParam->r, pParam->g, pParam->b);
-    auto it = handle_to_controller_map.find(handle);
+    auto it = FindHandle(handle);
     if (it == handle_to_controller_map.end()) {
         return ORBIS_PAD_ERROR_INVALID_HANDLE;
     }
@@ -722,7 +725,7 @@ int PS4_SYSV_ABI scePadSetUserColor() {
 
 int PS4_SYSV_ABI scePadSetVibration(s32 handle, const OrbisPadVibrationParam* pParam) {
     std::scoped_lock lock{pad_mutex};
-    auto it = handle_to_controller_map.find(handle);
+    auto it = FindHandle(handle);
     if (it == handle_to_controller_map.end()) {
         return ORBIS_PAD_ERROR_INVALID_HANDLE;
     }
